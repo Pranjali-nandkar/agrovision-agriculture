@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AgroVision AI</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+  <header>
+    <h1>AgroVision AI</h1>
+    <p>Crop recommendation, leaf-disease classification, soil-report reading, weather, and offline agricultural guidance.</p>
+  </header>
+  <main>
+    <div class="grid">
+      <section>
+        <h2>Crop recommendation</h2>
+        <p class="hint">Nitrogen, phosphorus, potassium, and local weather. Values are the same units as the training table (kg/ha, °C, %, pH, mm).</p>
+        <form id="crop-form">
+          <div class="fields">
+            <div><label>Nitrogen (N)</label><input name="N" value="90" required></div>
+            <div><label>Phosphorus (P)</label><input name="P" value="42" required></div>
+            <div><label>Potassium (K)</label><input name="K" value="43" required></div>
+            <div><label>Temperature °C</label><input name="temperature" value="25.5" required></div>
+            <div><label>Humidity %</label><input name="humidity" value="80" required></div>
+            <div><label>Soil pH</label><input name="ph" value="6.5" required></div>
+            <div><label>Rainfall mm</label><input name="rainfall" value="200" required></div>
+          </div>
+          <button type="submit">Recommend a crop</button>
+        </form>
+        <pre id="crop-out">Results appear here.</pre>
+      </section>
+
+      <section>
+        <h2>Leaf disease</h2>
+        <p class="hint">Upload a leaf photo. This uses the YOLO weights in models/best.pt.</p>
+        <form id="disease-form">
+          <label>Leaf image</label>
+          <input type="file" name="image" accept="image/*" required>
+          <button type="submit">Classify leaf</button>
+        </form>
+        <pre id="disease-out">Results appear here.</pre>
+      </section>
+
+      <section>
+        <h2>Soil report</h2>
+        <p class="hint">Upload a PDF soil test. The reader pulls N, P, K, and pH when they are printed in the report.</p>
+        <form id="soil-form">
+          <label>Soil PDF</label>
+          <input type="file" name="pdf" accept="application/pdf" required>
+          <button type="submit">Read report</button>
+        </form>
+        <pre id="soil-out">Results appear here.</pre>
+      </section>
+
+      <section>
+        <h2>Weather</h2>
+        <p class="hint">Open-Meteo, no API key. Default is Mumbai.</p>
+        <form id="weather-form">
+          <div class="fields">
+            <div><label>Latitude</label><input name="latitude" value="19.076" required></div>
+            <div><label>Longitude</label><input name="longitude" value="72.8777" required></div>
+          </div>
+          <button type="submit">Get weather</button>
+        </form>
+        <pre id="weather-out">Results appear here.</pre>
+      </section>
+
+      <section class="wide">
+        <h2>Agricultural assistant</h2>
+        <p class="hint">Offline guidance. It only uses the crop and disease you enter, and it will say when it does not have a cited source.</p>
+        <form id="advice-form">
+          <div class="fields">
+            <div><label>Crop</label><input name="crop" value="Tomato"></div>
+            <div><label>Disease, if known</label><input name="disease" placeholder="Early Blight"></div>
+          </div>
+          <label>Question</label>
+          <textarea name="query" rows="3">How should I manage this crop?</textarea>
+          <button type="submit">Ask</button>
+        </form>
+        <pre id="advice-out">Results appear here.</pre>
+      </section>
+    </div>
+  </main>
+  <script>
+    function linesOf(items) {
+      if (!items || !items.length) return "";
+      return items.map((item) => typeof item === "string" ? item : (item.treatment || item.crop || JSON.stringify(item))).join("\n");
+    }
+    function formatResult(id, data) {
+      if (!data || typeof data !== "object") return "No answer came back. Try again.";
+      if (data.success === false) return data.message || "That request could not be completed.";
+      if (id === "crop-out") {
+        const others = (data.alternatives || []).map((item) => item.crop + " (" + Math.round(item.confidence * 100) + "%)").join(", ");
+        return "Recommended crop: " + data.crop + "\nConfidence: " + Math.round(data.confidence * 100) + "%" + (others ? "\nOther possibilities: " + others : "");
+      }
+      if (id === "weather-out") {
+        return "Temperature: " + data.temperature + " °C\nHumidity: " + data.humidity + " %\nRain: " + data.precipitation + " mm\nWind: " + data.wind_speed + " km/h";
+      }
+      if (id === "soil-out") {
+        const soil = data.extracted_soil_data || {};
+        const names = { N: "Nitrogen", P: "Phosphorus", K: "Potassium", ph: "Soil pH" };
+        const rows = Object.keys(names).filter((key) => soil[key] != null).map((key) => names[key] + ": " + soil[key]);
+        return rows.length ? rows.join("\n") : (data.message || "No soil values were found in that PDF.");
+      }
+      if (id === "disease-out") {
+        if (!data.disease) return data.message || "No disease was identified.";
+        return "Disease: " + data.disease + "\nConfidence: " + Math.round((data.confidence || 0) * 100) + "%";
+      }
+      const text = data.explanation || data.uncertainty || data.message || "No guidance was returned.";
+      const extra = linesOf(data.treatment);
+      return (data.crop ? "Crop: " + data.crop + "\n\n" : "") + text + (extra ? "\n\n" + extra : "");
+    }
+    function show(id, data) {
+      document.getElementById(id).textContent = formatResult(id, data);
+    }
+    async function readJson(response) {
+      const text = await response.text();
+      try { return JSON.parse(text); }
+      catch (err) { return { success: false, message: "The server returned an error. Refresh the page and try again." }; }
+    }
+    async function postForm(url, form) {
+      const response = await fetch(url, { method: "POST", body: new FormData(form) });
+      return readJson(response);
+    }
+    async function postJson(url, form) {
+      const payload = Object.fromEntries(new FormData(form).entries());
+      const response = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      return readJson(response);
+    }
+    function bind(formId, outId, send) {
+      document.getElementById(formId).addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const box = document.getElementById(outId);
+        box.textContent = "Working...";
+        try {
+          show(outId, await send(event.target));
+        } catch (err) {
+          box.textContent = "Could not reach the app. Make sure the server window is still open, then try again.";
+        }
+      });
+    }
+    bind("crop-form", "crop-out", (form) => postJson("/api/crop", form));
+    bind("disease-form", "disease-out", (form) => postForm("/api/disease", form));
+    bind("soil-form", "soil-out", (form) => postForm("/api/soil", form));
+    bind("weather-form", "weather-out", (form) => postJson("/api/weather", form));
+    bind("advice-form", "advice-out", (form) => postJson("/api/advisory", form));
+  </script>
+</body>
+</html>
